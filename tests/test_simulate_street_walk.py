@@ -274,21 +274,51 @@ def test_cli_rejects_invalid_settings_before_browser_access(monkeypatch, option,
 
 
 @pytest.mark.parametrize("arguments, seconds, bearing, udid", [
-    ([], 30, 90, None),
+    ([], 30, 45, None),
     (["--seconds", "12.5", "--bearing", "180", "--udid", "test-device"], 12.5, 180, "test-device"),
 ])
 def test_main_passes_browser_location_and_configuration_to_device(monkeypatch, arguments, seconds, bearing, udid):
-    route = street_route()
     monkeypatch.setattr(walk.sys, "argv", ["simulate_street_walk.py", *arguments])
     monkeypatch.setattr(walk, "computer_location", lambda: (1.25, 2.5, 30))
+    monkeypatch.setattr(walk.random, "random", lambda: 0.125)
+    start = (1.25, 2.5)
+    end = walk.destination_point(*start, bearing, 100)
+    snapped = walk.destination_point(*end, 90, 20)
+    destination = walk.destination_point(*snapped, bearing, 500)
+    street = walk.StreetRoute.from_coordinates([
+        [snapped[1], snapped[0]], [destination[1], destination[0]],
+    ])
 
     def fetch(latitude, longitude, duration, direction):
-        assert (latitude, longitude, duration, direction) == (1.25, 2.5, seconds, bearing)
-        return route
+        assert (latitude, longitude) == pytest.approx(end)
+        assert (duration, direction) == (seconds, bearing)
+        return street
 
     async def run(device_id, received_route, duration):
-        assert (device_id, received_route, duration) == (udid, route, seconds)
+        assert (device_id, duration) == (udid, seconds)
+        assert received_route.points == [start, end, *street.points]
+        assert received_route.cumulative_metres[1] == pytest.approx(100)
+        assert received_route.cumulative_metres[2] == pytest.approx(120)
+        assert received_route.position_at(50) == pytest.approx(
+            walk.destination_point(*start, bearing, 50)
+        )
+        assert received_route.position_at(110) == pytest.approx(
+            walk.destination_point(*end, 90, 10)
+        )
+        assert received_route.position_at(130) == pytest.approx(street.position_at(10))
 
     monkeypatch.setattr(walk, "fetch_street_route", fetch)
     monkeypatch.setattr(walk, "run_walk", run)
     assert walk.main() == 0
+
+
+def test_initial_leg_handles_street_start_at_its_endpoint():
+    start = (0.0, 0.0)
+    end = walk.destination_point(*start, 90, 100)
+    destination = walk.destination_point(*end, 0, 200)
+    street = walk.StreetRoute.from_coordinates([
+        [end[1], end[0]], [destination[1], destination[0]],
+    ])
+    route = walk.add_initial_leg(start, end, street)
+    assert route.points == [start, end, destination]
+    assert route.position_at(110) == pytest.approx(street.position_at(10))

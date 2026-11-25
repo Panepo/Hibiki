@@ -9,16 +9,19 @@ changing every five seconds. These requested speeds are faster than normal walki
 The browser supplies this COMPUTER's approximate location, not the iPhone's GPS.
 Allow browser location access. Coordinates are sent to routing.openstreetmap.de
 to obtain a walking route on mapped streets/footpaths. Internet access is required.
-The initial position snaps to that route; --bearing chooses an approximate
-destination direction (0 north, 90 east, 180 south, 270 west), not a fixed heading.
+The walk starts at the browser location, travels 100 metres in a random direction,
+then joins a street route near that point. A straight connector bridges any gap
+to the snapped route. --bearing overrides the random direction (0 north, 90 east,
+180 south, 270 west) and also chooses the approximate street route destination.
 If no sufficiently long nearby route exists, retry with another bearing.
 
 Developer Mode and pymobiledevice3 are required, as in test_iphone_location.py.
 iOS 17+ uses the USB userspace tunnel (requires iOS 17.4+); older iOS may need
 a mounted Developer Disk Image. Close other iPhone location simulators first.
 Updates occur about once per second, with a final fractional-second update.
-The duration covers movement only, excluding browser/routing/device setup,
-waiting for Enter, and cleanup. Device latency can delay updates. After movement,
+The duration covers both the initial leg and street walk, excluding setup,
+waiting for Enter, and cleanup. Short durations may end before reaching the street
+route. Device latency can delay updates. After movement,
 the final simulated position is held until you press Enter in the terminal.
 Enter resets the location and exits; errors and Ctrl+C also request a reset.
 Verify normal location on the iPhone. If clearing fails, reconnect and retry:
@@ -31,6 +34,7 @@ import bisect
 import json
 import math
 import queue
+import random
 import sys
 import threading
 import time
@@ -48,8 +52,8 @@ from app import EARTH_RADIUS_METRES, destination_point, open_device_session
 from scripts.browser_location import computer_location
 
 
-DEFAULT_SECONDS = 30.0
-DEFAULT_BEARING = 90.0
+DEFAULT_SECONDS = 1500.0
+INITIAL_LEG_METRES = 100.0
 SPEED_CHANGE_SECONDS = 5.0
 SPEEDS_KMH = (19.0, 20.0, 18.0)
 ROUTE_ENDPOINT = "https://routing.openstreetmap.de/routed-foot/route/v1/foot"
@@ -155,6 +159,11 @@ def fetch_street_route(latitude: float, longitude: float, seconds: float, bearin
     return route
 
 
+def add_initial_leg(start: Position, end: Position, route: StreetRoute) -> StreetRoute:
+    points = [start, end, *route.points]
+    return StreetRoute.from_coordinates([[longitude, latitude] for latitude, longitude in points])
+
+
 def travelled_metres(elapsed: float) -> float:
     cycle_seconds = SPEED_CHANGE_SECONDS * len(SPEEDS_KMH)
     cycles, remainder = divmod(elapsed, cycle_seconds)
@@ -244,13 +253,18 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--udid", help="USB identifier of the iPhone")
     parser.add_argument("--seconds", type=positive_seconds, default=DEFAULT_SECONDS, help="Movement duration (default: %(default)s seconds)")
-    parser.add_argument("--bearing", type=compass_bearing, default=DEFAULT_BEARING, help="Approximate destination direction (default: %(default)s degrees)")
+    parser.add_argument("--bearing", type=compass_bearing, help="Initial direction and approximate street destination (default: random)")
     args = parser.parse_args()
     try:
         print("Browser coordinates will be sent to routing.openstreetmap.de for a walking route.", flush=True)
         latitude, longitude, accuracy = computer_location()
         print(f"Computer location accuracy: approximately {accuracy:.0f} metres.", flush=True)
-        route = fetch_street_route(latitude, longitude, args.seconds, args.bearing)
+        bearing = args.bearing if args.bearing is not None else random.random() * 360
+        start = (latitude, longitude)
+        end = destination_point(latitude, longitude, bearing, INITIAL_LEG_METRES)
+        print(f"Initial direction: {bearing:.1f} degrees; straight leg: {INITIAL_LEG_METRES:.0f} m.", flush=True)
+        route = fetch_street_route(*end, args.seconds, bearing)
+        route = add_initial_leg(start, end, route)
         asyncio.run(run_walk(args.udid, route, args.seconds))
     except (OSError, URLError, ValueError, RuntimeError, PyMobileDevice3Exception) as exc:
         print(f"Street walk failed: {type(exc).__name__}: {exc}", file=sys.stderr)
