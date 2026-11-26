@@ -14,6 +14,7 @@ then joins a street route near that point. A straight connector bridges any gap
 to the snapped route. --bearing overrides the random direction (0 north, 90 east,
 180 south, 270 west) and also chooses the approximate street route destination.
 If no sufficiently long nearby route exists, retry with another bearing.
+Routing errors include the service's response when available.
 
 Developer Mode and pymobiledevice3 are required, as in test_iphone_location.py.
 iOS 17+ uses the USB userspace tunnel (requires iOS 17.4+); older iOS may need
@@ -41,7 +42,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -137,8 +138,20 @@ def fetch_street_route(latitude: float, longitude: float, seconds: float, bearin
         f"{ROUTE_ENDPOINT}/{coordinates}?{query}",
         headers={"User-Agent": "Hibiki-iPhone-location-simulator/0.1"},
     )
-    with urlopen(request, timeout=30) as response:
-        data = json.load(response)
+    try:
+        with urlopen(request, timeout=30) as response:
+            data = json.load(response)
+    except HTTPError as exc:
+        try:
+            with exc:
+                error = json.load(exc)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            raise exc
+        if isinstance(error, dict) and isinstance(error.get("code"), str) and error["code"] != "Ok":
+            raise RuntimeError(
+                f"Walking route failed (HTTP {exc.code}): {error['code']}: {error.get('message', 'No route.')}"
+            ) from exc
+        raise
     if not isinstance(data, dict):
         raise ValueError("Routing service returned an invalid response.")
     if data.get("code") != "Ok":

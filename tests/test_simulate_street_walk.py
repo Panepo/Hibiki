@@ -3,6 +3,7 @@ import io
 import json
 import math
 import threading
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -259,6 +260,27 @@ def test_fetch_reports_route_errors_without_falling_back(monkeypatch, response, 
     monkeypatch.setattr(walk, "urlopen", lambda *args, **kwargs: io.BytesIO(json.dumps(response).encode()))
     with pytest.raises((RuntimeError, ValueError), match=message):
         walk.fetch_street_route(0, 0, 30, 90)
+
+
+def test_fetch_reports_http_routing_error_details(monkeypatch):
+    def urlopen(request, timeout):
+        body = io.BytesIO(json.dumps({
+            "code": "NoSegment", "message": "Could not find a matching segment for coordinate 1",
+        }).encode())
+        raise HTTPError(request.full_url, 400, "Bad Request", {}, body)
+
+    monkeypatch.setattr(walk, "urlopen", urlopen)
+    with pytest.raises(RuntimeError, match="HTTP 400.*NoSegment.*matching segment"):
+        walk.fetch_street_route(1, 10, 30, 90)
+
+
+def test_fetch_preserves_http_error_for_non_json_response(monkeypatch):
+    def urlopen(request, timeout):
+        raise HTTPError(request.full_url, 503, "Service Unavailable", {}, io.BytesIO(b"unavailable"))
+
+    monkeypatch.setattr(walk, "urlopen", urlopen)
+    with pytest.raises(HTTPError, match="503"):
+        walk.fetch_street_route(1, 10, 30, 90)
 
 
 @pytest.mark.parametrize("option, value", [
