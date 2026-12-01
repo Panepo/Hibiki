@@ -300,6 +300,67 @@ def test_location_can_be_selected_before_connecting():
     asyncio.run(scenario())
 
 
+def test_movement_without_iphone_moves_map_only(monkeypatch):
+    async def scenario():
+        controller = DeviceController()
+        monkeypatch.setattr(app, "UPDATE_INTERVAL_SECONDS", 0.01)
+        await controller.set_location(1.25, -2.5)
+        await controller.start(MovementRequest(
+            latitude=1.25, longitude=-2.5, bearing=90, speed_kmh=20
+        ))
+        await asyncio.sleep(0.05)
+        moving = controller.snapshot()
+        assert moving["movement"] == "running"
+        assert (moving["latitude"], moving["longitude"]) != (1.25, -2.5)
+        assert moving["location_active"] is False
+
+        await controller.pause()
+        paused = controller.snapshot()
+        await asyncio.sleep(0.03)
+        assert (controller.snapshot()["latitude"], controller.snapshot()["longitude"]) == (
+            paused["latitude"], paused["longitude"]
+        )
+
+        stopped = await controller.stop()
+        assert stopped["movement"] == "stopped"
+        assert (stopped["latitude"], stopped["longitude"]) == (
+            paused["latitude"], paused["longitude"]
+        )
+        assert stopped["location_active"] is False
+
+    asyncio.run(scenario())
+
+
+def test_street_walk_without_iphone_moves_map_only(monkeypatch):
+    async def scenario():
+        controller = DeviceController()
+        start = (1.25, -2.5)
+        end = destination_point(*start, 90, 500)
+
+        def fetch(latitude, longitude, seconds, bearing):
+            route_end = destination_point(latitude, longitude, bearing, 500)
+            return walk.StreetRoute.from_coordinates([
+                [longitude, latitude], [route_end[1], route_end[0]]
+            ])
+
+        monkeypatch.setattr(walk, "fetch_street_route", fetch)
+        await controller.set_location(*start)
+        state = await controller.start_street_walk(
+            StreetWalkRequest(bearing=90, speed_kmh=5)
+        )
+        assert state["movement"] == "running"
+        assert state["location_active"] is False
+        assert controller.street_route is not None
+        assert controller.street_route.points[0] == pytest.approx(start)
+        assert controller.street_route.points[-1][1] > end[1]
+
+        stopped = await controller.stop()
+        assert stopped["movement"] == "stopped"
+        assert stopped["location_active"] is False
+
+    asyncio.run(scenario())
+
+
 def test_connect_applies_point_selected_before_connection(monkeypatch):
     class Simulator:
         def __init__(self):

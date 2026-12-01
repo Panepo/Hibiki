@@ -374,6 +374,10 @@ class DeviceController:
         device.location_active = True
 
     async def _set_location(self, latitude: float, longitude: float) -> None:
+        if not any(device.simulator is not None for device in self.devices.values()):
+            self.state.update(latitude=latitude, longitude=longitude)
+            self.publish()
+            return
         if self.main_udid is None:
             raise RuntimeError("Connect an iPhone before setting its location.")
         for udid in [self.main_udid, *(key for key in self.devices if key != self.main_udid)]:
@@ -426,7 +430,12 @@ class DeviceController:
     async def start(self, request: MovementRequest) -> dict[str, Any]:
         async with self.operation_lock:
             self.movement_revision += 1
-            if self.main_udid is None or self.devices[self.main_udid].simulator is None:
+            has_connected_device = any(
+                device.simulator is not None for device in self.devices.values()
+            )
+            if has_connected_device and (
+                self.main_udid is None or self.devices[self.main_udid].simulator is None
+            ):
                 raise RuntimeError("Connect an iPhone before starting movement.")
             if self.state["latitude"] is None or self.state["longitude"] is None:
                 raise RuntimeError("Choose a starting point on the map first.")
@@ -440,7 +449,11 @@ class DeviceController:
                 movement="running",
                 bearing=request.bearing,
                 speed_kmh=request.speed_kmh,
-                message="Movement running.",
+                message=(
+                    "Movement running."
+                    if has_connected_device
+                    else "Map movement running. Connect an iPhone to apply its location."
+                ),
             )
             self.wake_movement.set()
             if self.movement_task is None:
@@ -454,7 +467,12 @@ class DeviceController:
         async with self.operation_lock:
             if self.planning_street_walk:
                 raise RuntimeError("A street route is already being requested.")
-            if self.main_udid is None or self.devices[self.main_udid].simulator is None:
+            has_connected_device = any(
+                device.simulator is not None for device in self.devices.values()
+            )
+            if has_connected_device and (
+                self.main_udid is None or self.devices[self.main_udid].simulator is None
+            ):
                 raise RuntimeError("Connect an iPhone before starting movement.")
             if self.state["latitude"] is None or self.state["longitude"] is None:
                 raise RuntimeError("Choose a starting point on the map first.")
@@ -482,7 +500,13 @@ class DeviceController:
                     or self.main_udid != main_udid
                     or self.snapshot()["location_active"] != active
                     or self.snapshot()["clear_required"]
-                    or self.devices[main_udid].simulator is None
+                    or (
+                        has_connected_device
+                        and (
+                            main_udid is None
+                            or self.devices[main_udid].simulator is None
+                        )
+                    )
                 ):
                     raise RuntimeError("Location or device state changed while requesting the route; retry.")
                 await self._set_location(*start)
@@ -491,7 +515,11 @@ class DeviceController:
                 self.street_bearing = request.bearing
                 self.state.update(
                     movement="running", bearing=request.bearing, speed_kmh=request.speed_kmh,
-                    message="Street walk running.",
+                    message=(
+                        "Street walk running."
+                        if has_connected_device
+                        else "Map street walk running. Connect an iPhone to apply its location."
+                    ),
                 )
                 self.wake_movement.set()
                 self.movement_task = asyncio.create_task(self._move())
@@ -512,7 +540,17 @@ class DeviceController:
     async def stop(self) -> dict[str, Any]:
         async with self.operation_lock:
             self.movement_revision += 1
-            if not any(device.simulator is not None for device in self.devices.values()):
+            has_connected_device = any(
+                device.simulator is not None for device in self.devices.values()
+            )
+            if not has_connected_device and self.state["movement"] in {"running", "paused"}:
+                await self._cancel_movement()
+                self.state["message"] = (
+                    "Map movement stopped. Connect an iPhone to simulate its location."
+                )
+                self.publish()
+                return self.snapshot()
+            if not has_connected_device:
                 raise RuntimeError(
                     "No connected iPhone is available to clear. Its location state may be unknown."
                 )

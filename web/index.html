@@ -72,7 +72,7 @@
         <div class="muted">Click or right-click the map to choose a starting point.</div>
         <div id="coords" class="coords">No point selected</div>
         <button id="current-location" class="secondary full" type="button">Use browser location</button>
-        <div class="muted">Sets the main iPhone's location; others follow within 10 metres.</div>
+        <div id="location-help" class="muted">Sets the main iPhone's location; others follow within 10 metres.</div>
         <div id="location-message" class="muted" role="status" aria-live="polite"></div>
         <div class="grid">
             <div><label for="bearing">Direction (°)</label><input id="bearing" type="number" min="0" max="359.999" step="1" value="0"></div>
@@ -105,10 +105,14 @@
     let planningStreetWalk = false;
     const $ = id => document.getElementById(id);
     const connected = () => state && state.devices.some(device => device.connection === "connected");
+    const canMove = () => !connected() || state.devices.some(
+        device => device.udid === state.main_udid && device.connection === "connected"
+    );
 
     function render(next) {
         state = next;
         const status = next.connection;
+        const hasConnectedDevice = connected();
         $("connection").textContent = status[0].toUpperCase() + status.slice(1);
         $("dot").className = "dot " + (status === "connected" ? "connected" : status === "unknown" ? "unknown" : "");
         $("device-info").textContent = next.devices.length
@@ -133,12 +137,15 @@
         main.disabled = !connected() || next.movement === "running" || next.clear_required || status === "connecting";
         $("message").textContent = next.message;
         $("connect").disabled = status === "connecting" || next.movement === "running";
-        $("start").disabled = !connected() || next.latitude === null || next.movement === "running" || next.clear_required;
+        $("location-help").textContent = hasConnectedDevice
+            ? "Sets the main iPhone's location; others follow within 10 metres."
+            : "Without an iPhone, location changes move the map marker only.";
+        $("start").disabled = !canMove() || next.latitude === null || next.movement === "running" || next.clear_required;
         $("start").textContent = next.movement === "paused" ? "Resume" : "Start straight";
-        $("street-walk").disabled = planningStreetWalk || !connected() || next.latitude === null || next.movement !== "stopped" || next.clear_required;
-        $("pause").disabled = !connected() || next.movement !== "running";
-        $("stop").disabled = !connected();
-        $("stop").textContent = next.clear_required ? "Retry clear" : "Stop and clear";
+        $("street-walk").disabled = planningStreetWalk || !canMove() || next.latitude === null || next.movement !== "stopped" || next.clear_required;
+        $("pause").disabled = next.movement !== "running";
+        $("stop").disabled = !connected() && next.movement === "stopped";
+        $("stop").textContent = next.clear_required ? "Retry clear" : hasConnectedDevice ? "Stop and clear" : "Stop movement";
         if (next.latitude !== null && next.longitude !== null) {
             $("coords").textContent = `${Number(next.latitude).toFixed(6)}, ${Number(next.longitude).toFixed(6)}`;
             if (!marker) marker = L.marker([next.latitude, next.longitude]).addTo(map);
@@ -238,7 +245,7 @@
         } catch (error) { $("message").textContent = `Street walk failed: ${error.message}`; }
         finally {
             planningStreetWalk = false;
-            $("street-walk").disabled = !connected() || state.latitude === null || state.movement !== "stopped" || state.clear_required;
+            $("street-walk").disabled = !canMove() || state.latitude === null || state.movement !== "stopped" || state.clear_required;
         }
     };
     $("pause").onclick = async () => {
