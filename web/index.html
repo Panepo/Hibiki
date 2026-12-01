@@ -22,8 +22,9 @@
         .dot.connected { background: #65e2aa; box-shadow: 0 0 12px #65e28866; }
         .dot.unknown { background: #ff7272; }
         label { display: block; color: #abb9b6; font-size: 12px; margin: 14px 0 7px; }
-        input { width: 100%; color: #edf4f2; background: #0d1518; border: 1px solid #354449; border-radius: 9px; padding: 10px 11px; font: inherit; outline: none; }
-        input:focus { border-color: #7bdcae; }
+        input, select { width: 100%; color: #edf4f2; background: #0d1518; border: 1px solid #354449; border-radius: 9px; padding: 10px 11px; font: inherit; outline: none; }
+        input:focus, select:focus { border-color: #7bdcae; }
+        .device-list { margin-top: 8px; overflow-wrap: anywhere; }
         .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
         button { border: 0; border-radius: 9px; padding: 11px 13px; color: #13231e; background: #a6f2d1; font-weight: 700; cursor: pointer; font-size: 13px; }
         button:hover { background: #c1ffe3; }
@@ -53,33 +54,43 @@
         <div><h1>Hibiki</h1><div class="subtitle">iPhone location simulator</div></div>
     </header>
     <section class="card">
-        <h2 class="card-title">Device</h2>
+        <h2 class="card-title">Devices</h2>
         <div class="status-row"><span id="dot" class="dot"></span><span id="connection">Disconnected</span></div>
         <div id="device-info" class="muted" style="margin-top:7px">Connect a trusted iPhone over USB.</div>
+        <div id="device-list" class="muted device-list"></div>
+        <label for="main-device">Main iPhone</label>
+        <select id="main-device" disabled><option>No iPhone connected</option></select>
         <label for="udid">Device UDID <span class="muted">(optional)</span></label>
         <input id="udid" autocomplete="off" placeholder="Leave blank to use the first device">
         <button id="connect" class="full">Connect iPhone</button>
+        <div class="muted">Enter a UDID to add or reconnect another iPhone. Pause movement before changing devices.</div>
+        <div class="muted device-list">Find UDIDs: <code>uv run python -m pymobiledevice3 usbmux list --usb --simple</code></div>
+        <div id="device-message" class="muted" role="status" aria-live="polite"></div>
     </section>
     <section class="card">
         <h2 class="card-title">Location</h2>
-        <div class="muted">Click the map to choose a starting point.</div>
+        <div class="muted">Click or right-click the map to choose a starting point.</div>
         <div id="coords" class="coords">No point selected</div>
+        <button id="current-location" class="secondary full" type="button">Use browser location</button>
+        <div class="muted">Sets the main iPhone's location; others follow within 10 metres.</div>
+        <div id="location-message" class="muted" role="status" aria-live="polite"></div>
         <div class="grid">
             <div><label for="bearing">Direction (°)</label><input id="bearing" type="number" min="0" max="359.999" step="1" value="0"></div>
             <div><label for="speed">Speed (km/h, max 20)</label><input id="speed" type="number" min="0" max="20" step="0.5" value="5"></div>
         </div>
         <div class="grid" style="margin-top:14px">
-            <button id="start" disabled>Start</button>
+            <button id="start" disabled>Start straight</button>
+            <button id="street-walk" class="secondary" title="Street walks send coordinates to routing.openstreetmap.de." disabled>Start street walk</button>
             <button id="pause" class="secondary" disabled>Pause</button>
+            <button id="stop" class="danger" disabled>Stop and clear</button>
         </div>
-        <button id="stop" class="danger full" disabled>Stop and clear</button>
         <p id="message" role="status" aria-live="polite">Connect an iPhone over USB to begin.</p>
     </section>
     <div class="muted">Location is simulated for compatible iOS services; this does not change physical GPS hardware.</div>
 </aside>
 <main>
     <div id="map" aria-label="Map for selecting the simulated starting location"></div>
-    <div class="map-tip">Select a point on the map to set the simulated location</div>
+    <div class="map-tip">Click or right-click to set the simulated location</div>
 </main>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
         integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
@@ -91,21 +102,40 @@
     }).addTo(map);
     let marker = null;
     let state = null;
+    let planningStreetWalk = false;
     const $ = id => document.getElementById(id);
-    const connected = () => state && state.connection === "connected";
+    const connected = () => state && state.devices.some(device => device.connection === "connected");
 
     function render(next) {
         state = next;
         const status = next.connection;
         $("connection").textContent = status[0].toUpperCase() + status.slice(1);
         $("dot").className = "dot " + (status === "connected" ? "connected" : status === "unknown" ? "unknown" : "");
-        $("device-info").textContent = next.device
-            ? `${next.device.product_type} · iOS ${next.device.ios_version} · ${next.device.udid}`
-            : status === "unknown" ? "Device disconnected or location state uncertain." : "Connect a trusted iPhone over USB.";
+        $("device-info").textContent = next.devices.length
+            ? `${next.devices.filter(device => device.connection === "connected").length} connected · ${next.devices.length} in group`
+            : "Connect a trusted iPhone over USB.";
+        $("device-list").replaceChildren(...next.devices.map(device => {
+            const row = document.createElement("div");
+            row.textContent = `${device.product_type} · iOS ${device.ios_version} · ${device.udid} · ${
+                device.clear_required ? "retry clear" : device.connection
+            }${device.udid === next.main_udid ? " · main" : ` · ${device.offset_distance.toFixed(1)} m from main`}`;
+            return row;
+        }));
+        const main = $("main-device");
+        main.replaceChildren(...(next.devices.length ? next.devices.map(device => {
+            const option = document.createElement("option");
+            option.value = device.udid;
+            option.textContent = `${device.product_type} · ${device.udid}${device.connection !== "connected" ? " (disconnected)" : ""}`;
+            option.disabled = device.connection !== "connected";
+            return option;
+        }) : [new Option("No iPhone connected", "")]));
+        main.value = next.main_udid || "";
+        main.disabled = !connected() || next.movement === "running" || next.clear_required || status === "connecting";
         $("message").textContent = next.message;
-        $("connect").disabled = status === "connecting" || status === "connected";
+        $("connect").disabled = status === "connecting" || next.movement === "running";
         $("start").disabled = !connected() || next.latitude === null || next.movement === "running" || next.clear_required;
-        $("start").textContent = next.movement === "paused" ? "Resume" : "Start";
+        $("start").textContent = next.movement === "paused" ? "Resume" : "Start straight";
+        $("street-walk").disabled = planningStreetWalk || !connected() || next.latitude === null || next.movement !== "stopped" || next.clear_required;
         $("pause").disabled = !connected() || next.movement !== "running";
         $("stop").disabled = !connected();
         $("stop").textContent = next.clear_required ? "Retry clear" : "Stop and clear";
@@ -128,12 +158,12 @@
         render(result);
     }
 
-    map.on("click", async event => {
-        $("coords").textContent = `${event.latlng.lat.toFixed(6)}, ${event.latlng.lng.toFixed(6)}`;
+    map.on("click contextmenu", async event => {
+        $("location-message").textContent = "";
         try {
             await request("/api/location", {latitude: event.latlng.lat, longitude: event.latlng.lng});
         } catch (error) {
-            $("message").textContent = error.message;
+            $("location-message").textContent = `Could not set location: ${error.message}`;
             await refreshState();
         }
     });
@@ -143,17 +173,73 @@
         render(await response.json());
     }
 
+    $("current-location").onclick = () => {
+        const button = $("current-location");
+        const message = $("location-message");
+        if (!navigator.geolocation) {
+            message.textContent = "Browser location is unavailable. Use HTTPS or localhost and check your browser settings.";
+            return;
+        }
+        button.disabled = true;
+        message.textContent = "Getting browser location...";
+        navigator.geolocation.getCurrentPosition(async position => {
+            const {latitude, longitude} = position.coords;
+            try {
+                await request("/api/location", {latitude, longitude});
+                map.setView([latitude, longitude], Math.max(map.getZoom(), 15));
+                message.textContent = "Browser location selected.";
+            } catch (error) {
+                message.textContent = `Could not set location: ${error.message}`;
+            } finally {
+                button.disabled = false;
+            }
+        }, error => {
+            message.textContent = error.code === 1
+                ? "Location permission denied. Allow location access in your browser and retry."
+                : error.code === 3
+                    ? "Getting your location timed out. Please retry."
+                    : "Browser location is unavailable. Check your location settings and retry.";
+            button.disabled = false;
+        }, {timeout: 15000, maximumAge: 0});
+    };
+
     $("connect").onclick = async () => {
+        $("device-message").textContent = "";
         try { await request("/api/connect", {udid: $("udid").value.trim() || null}); }
-        catch (error) { $("message").textContent = error.message; await refreshState(); }
+        catch (error) { $("device-message").textContent = error.message; await refreshState(); }
+    };
+    $("main-device").onchange = async event => {
+        $("device-message").textContent = "";
+        try { await request("/api/main", {udid: event.target.value}); }
+        catch (error) { $("device-message").textContent = error.message; await refreshState(); }
     };
     $("start").onclick = async () => {
         try {
+            if (!$("bearing").reportValidity() || !$("speed").reportValidity()) return;
             await request("/api/start", {
                 latitude: state.latitude, longitude: state.longitude,
                 bearing: Number($("bearing").value), speed_kmh: Number($("speed").value)
             });
         } catch (error) { $("message").textContent = error.message; }
+    };
+    $("street-walk").onclick = async () => {
+        if (!$("bearing").reportValidity() || !$("speed").reportValidity()) return;
+        if (!$("bearing").value || !$("speed").value || Number($("speed").value) <= 0) {
+            $("message").textContent = "Enter a direction and a speed greater than zero.";
+            return;
+        }
+        planningStreetWalk = true;
+        render(state);
+        $("message").textContent = "Requesting walking route...";
+        try {
+            await request("/api/street-walk", {
+                bearing: Number($("bearing").value), speed_kmh: Number($("speed").value)
+            });
+        } catch (error) { $("message").textContent = `Street walk failed: ${error.message}`; }
+        finally {
+            planningStreetWalk = false;
+            $("street-walk").disabled = !connected() || state.latitude === null || state.movement !== "stopped" || state.clear_required;
+        }
     };
     $("pause").onclick = async () => {
         try { await request("/api/pause"); }
@@ -161,7 +247,7 @@
     };
     $("stop").onclick = async () => {
         try { await request("/api/stop"); }
-        catch (error) { $("message").textContent = error.message; await refreshState(); }
+        catch (error) { await refreshState(); $("message").textContent = error.message; }
     };
 
     const protocol = location.protocol === "https:" ? "wss:" : "ws:";

@@ -59,11 +59,17 @@ For automated checks without a device, run
 - Report errors clearly.
 
 The local MVP is in `app.py` and `web\index.html`. From the project root, run
-`uv sync` to install dependencies and `uv run dev` to start the app. Open
-`http://127.0.0.1:8000`, select a starting point on the map, then connect the
-trusted iPhone to apply it. The app binds to loopback only. On normal
-application shutdown, it attempts to clear an active simulation. `uv dev` is
-not a command supported by the installed uv CLI; use `uv run dev`.
+`uv sync` to install dependencies and `uv run poe dev` to start the app. Open
+`http://127.0.0.1:8000`, select a starting point on the map, then connect trusted
+iPhones over USB. Leave the UDID blank for the first iPhone; enter the UDID for
+each additional iPhone or when reconnecting one. The first is the main iPhone;
+choose another in the device selector while movement is paused or stopped. Each
+follower keeps a randomly chosen offset within 10 metres of the main position.
+Find connected USB device identifiers with
+`uv run python -m pymobiledevice3 usbmux list --usb --simple`.
+Each device session runs in its own process because the iOS 17+ userspace tunnel
+supports only one tunnel per process. The app binds to loopback only and attempts
+to clear active simulations on normal shutdown.
 
 ### 3. Add movement simulation — implemented
 
@@ -77,9 +83,10 @@ not a command supported by the installed uv CLI; use `uv run dev`.
 - **Start:** begin moving from the selected point.
 - **Pause:** hold the last simulated position.
 - **Stop and clear:** request restoration of normal location behavior.
-- On disconnect or failure, stop updates and clearly report that the phone's
-  location state may be unknown. Reconnect and use **Retry clear** before
-  setting a new location.
+- On a device update failure, stop group movement and report which iPhone's
+  location state is unknown. Reconnect that iPhone by UDID and use **Retry clear**
+  before setting a new location. Stop and clear attempts every connected iPhone;
+  verify normal location behavior on each one.
 
 ### 5. Test and document — initial unit coverage implemented
 

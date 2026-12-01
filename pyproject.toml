@@ -10,14 +10,15 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8,<10"]
+dev = ["poethepoet>=0.32,<1", "pytest>=8,<10"]
 
-[project.scripts]
-dev = "app:dev"
+[tool.poe.tasks]
+dev = { script = "app:dev" }
 
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-py-modules = ["app"]
+py-modules = ["app", "device_worker"]
+packages = ["scripts"]
